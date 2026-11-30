@@ -1,5 +1,5 @@
 """
-SessionStart hook: tells every new Claude Code session where the cloud-alter-ego repo lives, which
+SessionStart hook: tells every new Claude Code session where the alter-ego repo lives, which
 context is active, and injects the full preferences.md.
 
 preferences.md is injected verbatim on purpose. Only pointing to the file does not work: agents
