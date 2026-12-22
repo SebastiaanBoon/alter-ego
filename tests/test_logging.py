@@ -286,3 +286,30 @@ def test_saving_a_session_replaces_the_live_files_and_drops_injected_blocks(repo
     assert "hidden" not in md and "real question" in md
     save_session.drop_live_files("abcdef12-session")
     assert sessions(repo) == {}
+
+
+def test_sync_lock_of_a_dead_process_is_taken_over(tmp_path, monkeypatch):
+    import os
+    import time
+    import auto_journal
+    monkeypatch.setattr(auto_journal, "STATE", str(tmp_path))
+    lock = str(tmp_path / "sync.lock")
+    monkeypatch.setattr(auto_journal, "LOCK", lock)
+    with open(lock, "w") as f:
+        f.write("999999999")
+    old = time.time() - 30
+    os.utime(lock, (old, old))
+    monkeypatch.setattr(auto_journal, "pid_alive", lambda pid: False)
+    assert auto_journal.take_lock()
+    assert open(lock).read() == str(os.getpid())
+
+
+def test_sync_lock_of_a_live_process_is_respected(tmp_path, monkeypatch):
+    import os
+    import auto_journal
+    monkeypatch.setattr(auto_journal, "STATE", str(tmp_path))
+    lock = str(tmp_path / "sync.lock")
+    monkeypatch.setattr(auto_journal, "LOCK", lock)
+    with open(lock, "w") as f:
+        f.write(str(os.getpid()))
+    assert not auto_journal.take_lock()
