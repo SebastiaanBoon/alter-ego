@@ -364,6 +364,67 @@ def git(*args, timeout=120):
                           creationflags=NO_WINDOW)
 
 
+def pid_alive(pid):
+    if os.name == "nt":
+        return True  # cannot be checked here, then only the age of the lock counts
+    try:
+        os.kill(pid, 0)
+        return True
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+
+
+def take_lock():
+    """True when this process holds the sync lock. The lock holds the pid of its owner, so a lock left by a
+    process that died is taken over after 5 seconds instead of blocking every sync for 10 minutes."""
+    os.makedirs(STATE, exist_ok=True)
+    for _ in range(3):
+        try:
+            fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            try:
+                age = time.time() - os.path.getmtime(LOCK)
+                try:
+                    pid = int(open(LOCK).read().strip() or 0)
+                except (OSError, ValueError):
+                    pid = 0
+                if age > 600 or (pid and age > 5 and not pid_alive(pid)):
+                    os.remove(LOCK)
+                    continue
+            except OSError:
+                continue
+            return False
+        os.write(fd, str(os.getpid()).encode())
+        os.close(fd)
+        return True
+    return False
+
+
+def git_active():
+    try:
+        if os.name == "nt":
+            out = subprocess.run(["tasklist", "/FI", "IMAGENAME eq git.exe", "/NH"], capture_output=True, text=True,
+                                 timeout=15, creationflags=NO_WINDOW).stdout
+            return "git.exe" in out
+        return subprocess.run(["pgrep", "-x", "git"], capture_output=True, timeout=15).returncode == 0
+    except Exception:
+        return True  # in doubt: do not clean up
+
+
+def clear_stale_index_lock():
+    """An aborted git (timeout, kill, full disk) leaves .git/index.lock behind and then every add, commit
+    and merge fails. Older than 2 minutes and no git process running: remove it."""
+    path = os.path.join(git_dir(), "index.lock")
+    try:
+        if os.path.exists(path) and time.time() - os.path.getmtime(path) > 120 and not git_active():
+            os.remove(path)
+            log_error("removed a stale .git/index.lock")
+    except OSError:
+        pass
+
+
 def git_dir():
     return git("rev-parse", "--absolute-git-dir").stdout.strip() or os.path.join(BASE, ".git")
 
@@ -388,6 +449,7 @@ def repair():
 
     A stuck .git/rebase-merge once made every sync fail silently for a week. An autostash goes back
     into the stash list, nothing is reset."""
+    clear_stale_index_lock()
     gd = git_dir()
     on_branch = git("symbolic-ref", "-q", "HEAD").returncode == 0
     for name in ("rebase-merge", "rebase-apply"):
@@ -456,15 +518,8 @@ def health(full=True):
 
 
 def sync():
-    os.makedirs(STATE, exist_ok=True)
-    try:
-        fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    except FileExistsError:
-        if time.time() - os.path.getmtime(LOCK) < 600:
-            return
-        os.remove(LOCK)
-        fd = os.open(LOCK, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
-    os.close(fd)
+    if not take_lock():
+        return
     try:
         error = repair()
         for _ in range(0 if error else 3):
@@ -488,7 +543,10 @@ def sync():
                 break
         set_status(error)
     finally:
-        os.remove(LOCK)
+        try:
+            os.remove(LOCK)
+        except OSError:
+            pass
 
 
 def main():
