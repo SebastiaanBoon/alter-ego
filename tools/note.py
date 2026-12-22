@@ -14,6 +14,25 @@ Usage:
     python tools/note.py --list                (list all clients and projects)
     python tools/note.py --new-client acme     (create clients/acme from the template)
     python tools/note.py --new-project my-app  (create projects/my-app from the template)
+    python tools/note.py --new-knowledge cv "what it is"  (create knowledge/cv with this description)
+    python tools/note.py --open acme           (set it as the context and print its README and recent journal)
+    python tools/note.py --remember "text"     (store something lasting, see below)
+    python tools/note.py --remember "text" --where rules
+
+--new-client, --new-project and --new-knowledge take an optional description after the slug; it replaces
+the placeholder line under the title of the README (knowledge has no template, the description is the README).
+A new context gets the journal line "Context created." like the connector writes.
+
+--remember stores something that should always apply, the way the Alter Ego connector does:
+  profile (default)  a fact about the user: identity.md, or profile/identity.md in the grouped layout
+  personal           personal.md next to the profile when it exists, else the profile
+  rules              a working rule: preferences.md (or profile/preferences.md), only when the user
+                     explicitly asks to make it a rule
+  <context>          the README.md of a context (also through aliases.md and one group deep)
+The same line (case and spacing ignored) is never added twice, an empty text is refused, a text over
+20,000 bytes is refused, and secrets are masked first. It warns when the rules grow past 9,000
+characters, because longer rules arrive cut off. auto_journal.py commits and pushes the changed file with
+the next sync. Never store passwords or other secrets.
 
 A context is a folder in clients/, projects/ or knowledge/ (knowledge may group one level deep, for
 example knowledge/career/cv, written as career/cv or just cv). "_unsorted" is the fallback for work that
@@ -54,6 +73,9 @@ INDEX_MARKER = "<!-- new rows are added above this line -->"
 ALIASES = os.path.join(BASE, "aliases.md")
 RECENT = os.path.join(BASE, ".auto-journal", "touched")  # contexts named with --context, per session
 RECENT_TTL = 1800
+RULES_LIMIT = 9000  # longer rules arrive cut off at the start of a session
+ENTRY_LIMIT = 20_000  # bytes in one remembered text or one context description
+AUTO_LINE = re.compile(r"- \d\d:\d\d \[(auto|Codex|Claude Code)\b")  # lines of the hooks, not of the agent
 
 
 def parse_aliases(text):
@@ -194,20 +216,44 @@ def set_context(slug, session=None, device=False):
     return 0
 
 
-def new_context(kind, slug, session=None, device=False):
+def new_context(kind, slug, session=None, device=False, description=""):
+    """Create clients/<slug> or projects/<slug> from the template, or knowledge/<slug> (no template: the
+    README is the description). A description replaces the placeholder line under the title."""
     if not SLUG.match(slug or "") or "/" in slug:
         print("use a lowercase slug with letters, digits and dashes, for example acme or my-app")
         return 1
     if context_dir(slug):
         print(slug + " already exists")
         return 1
-    template = os.path.join(BASE, kind, "_template")
+    if description.strip():
+        size = len(description.encode())
+        if size > ENTRY_LIMIT:
+            print("Too long: the description is " + format(size, ",") + " bytes and the limit is " + format(ENTRY_LIMIT, ",") + ".")
+            return 1
+        description = redact(description.strip())
+    elif kind == "knowledge":
+        print("give a description: --new-knowledge <slug> \"what it is and what matters\"")
+        return 1
     target = os.path.join(BASE, kind, slug)
-    shutil.copytree(template, target)
+    template = os.path.join(BASE, kind, "_template")
+    if os.path.isdir(template):
+        shutil.copytree(template, target)
+    else:
+        os.makedirs(target)
+        with open(os.path.join(target, "README.md"), "w", encoding="utf-8", newline="\n") as f:
+            f.write("# <NAME>\n\n<DESCRIPTION>\n")
     readme = os.path.join(target, "README.md")
     if os.path.exists(readme):
         with open(readme, encoding="utf-8") as f:
             text = f.read()
+        if description:
+            lines = text.split("\n")
+            placeholder = next((i for i, l in enumerate(lines[1:], 1) if l.strip()), None)
+            if placeholder is not None and lines[placeholder].lstrip().startswith("<"):
+                lines[placeholder] = description
+            else:
+                lines[1:1] = ["", description]
+            text = "\n".join(lines)
         with open(readme, "w", encoding="utf-8", newline="\n") as f:
             f.write(text.replace("<NAME>", slug))
     index = os.path.join(BASE, kind, "README.md")
@@ -220,7 +266,9 @@ def new_context(kind, slug, session=None, device=False):
             with open(index, "w", encoding="utf-8", newline="\n") as f:
                 f.write(text)
     print("created " + os.path.relpath(target, BASE) + ", fill in its README.md")
-    return set_context(slug, session, device)
+    result = set_context(slug, session, device)
+    append(slug, "Context created.")
+    return result
 
 
 def touched(session=None, slug=None):
@@ -294,6 +342,125 @@ def append(slug, text):
     return 0
 
 
+def memory_files():
+    """(rules file, profile file) as the connector finds them: preferences.md and identity.md at the top
+    (classic layout), or in profile/ (grouped layout). Missing files default to the top level."""
+    top = lambda name: os.path.isfile(os.path.join(BASE, name))
+    in_profile = os.path.isfile(os.path.join(BASE, "profile", "preferences.md"))
+    rules = "preferences.md" if top("preferences.md") or not in_profile else "profile/preferences.md"
+    profile = "identity.md" if top("identity.md") or not in_profile else "profile/identity.md"
+    return rules, profile
+
+
+def read_file(path):
+    try:
+        with open(os.path.join(BASE, path), encoding="utf-8") as f:
+            return f.read()
+    except OSError:
+        return None
+
+
+def added(current, text):
+    """current with the line added, or None when the same line (case and spacing ignored) is already there."""
+    line = " ".join(text.split())
+    if any(" ".join(l.lstrip("-* ").split()).lower() == line.lower() for l in (current or "").splitlines()):
+        return None
+    current = current or ""
+    if current and not current.endswith("\n"):
+        current += "\n"
+    return current + "- " + line + "\n"
+
+
+def context_slug(name):
+    """'Career/CV' -> 'career/cv': at most two parts, like the connector."""
+    parts = [re.sub(r"[^a-z0-9]+", "-", p.lower()).strip("-") for p in name.replace("\\", "/").split("/") if p.strip()]
+    parts = [p for p in parts if p]
+    return "/".join(parts) if 0 < len(parts) <= 2 else ""
+
+
+def remember(text, where="profile"):
+    """Add one lasting line to the profile, the rules, personal.md or the README of a context. Returns 0 or 1."""
+    if not text.strip():
+        print("Nothing to save: the text is empty. Give one short rule or fact.")
+        return 1
+    size = len(text.encode())
+    if size > ENTRY_LIMIT:
+        print("Too long: the text is " + format(size, ",") + " bytes and the limit is " + format(ENTRY_LIMIT, ",") +
+              ". Nothing was saved. Give one short rule or fact.")
+        return 1
+    text = " ".join(redact(text).split())  # a secret never reaches a file that is pushed
+    rules, profile = memory_files()
+    key = (where or "profile").strip().lower()
+    target = {"rules": rules, "profile": profile}.get(key)
+    if key == "personal":
+        parent = profile.rpartition("/")[0]
+        personal = parent + "/personal.md" if parent else "personal.md"
+        target = personal if read_file(personal) is not None else profile
+    if target is None:
+        folder = context_dir(context_slug(where))
+        if not folder or not os.path.isfile(os.path.join(folder, "README.md")):
+            existing = ", ".join(k + "/" + n for k, n in all_contexts())
+            print("No context '" + where + "'. Existing: " + (existing or "none") + ".")
+            return 1
+        target = os.path.relpath(os.path.join(folder, "README.md"), BASE).replace(os.sep, "/")
+    new = added(read_file(target), text)
+    if new is None:
+        print("Already in " + target + ", nothing added.")
+        return 0
+    path = os.path.join(BASE, target)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    tmp = path + ".tmp"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(new)
+    os.replace(tmp, path)
+    if target == rules and len(new) > RULES_LIMIT:
+        print("Saved to " + target + ". It is now " + format(len(new), ",") + " characters, above " +
+              format(RULES_LIMIT, ",") + ": the start of a session cuts it off. Move specific rules to a playbook "
+              "in skills/ or a technique in techniques/. Never delete or shorten rules.")
+    else:
+        print("Saved to " + target + ".")
+    return 0
+
+
+def recent_journal(slug, lines=40):
+    """The newest journal lines of a context with their day headings, lines of the hooks left out."""
+    folder = os.path.join(journal_parent(slug), "journal")
+    try:
+        files = sorted(n for n in os.listdir(folder) if n.endswith(".md"))
+    except OSError:
+        return ""
+    out = []
+    count = lambda: sum(l.startswith("- ") for l in out)
+    for name in reversed(files):
+        with open(os.path.join(folder, name), encoding="utf-8") as f:
+            text = f.read()
+        out = [l for l in text.splitlines() if l.startswith("## ") or (l.startswith("- ") and not AUTO_LINE.match(l))] + out
+        if count() >= lines:
+            break
+    while out and (count() > lines or (not out[0].startswith("## ") and any(l.startswith("## ") for l in out))):
+        out.pop(0)
+    return "\n".join(out)
+
+
+def open_context(slug, session=None, device=False):
+    """Print a context the way the connector's open_context does: the domain rules of its kind (RULES.md in
+    clients/, projects/ or knowledge/), the README and the recent journal. Also makes it the active context."""
+    path = context_dir(slug)
+    if not path or slug == FALLBACK:
+        existing = ", ".join(k + "/" + n for k, n in all_contexts())
+        print("No context '" + slug + "'. Existing: " + (existing or "none") + ". Create it with --new-client, --new-project or --new-knowledge.")
+        return 1
+    slug = canonical(slug)
+    set_context(slug, session, device)
+    rel = os.path.relpath(path, BASE).replace(os.sep, "/")
+    readme = (read_file(rel + "/README.md") or "").strip()
+    domain = (read_file(rel.split("/")[0] + "/RULES.md") or "").strip()
+    if domain:
+        print("## Rules (" + rel.split("/")[0] + "/RULES.md, always follow)\n" + domain + "\n")
+    print("# Context " + rel + "\n\n" + readme + "\n\n## Recent journal\n" + (recent_journal(slug) or "(empty)"))
+    return 0
+
+
 def main():
     args = sys.argv[1:]
     session, device = None, False
@@ -317,11 +484,28 @@ def main():
             print("give a slug")
             return 1
         return set_context(args[1], session, device)
-    if args[0] in ("--new-client", "--new-project"):
+    if args[0] in ("--new-client", "--new-project", "--new-knowledge"):
         if len(args) < 2:
             print("give a slug")
             return 1
-        return new_context("clients" if args[0] == "--new-client" else "projects", args[1], session, device)
+        kind = {"--new-client": "clients", "--new-project": "projects", "--new-knowledge": "knowledge"}[args[0]]
+        return new_context(kind, args[1], session, device, " ".join(args[2:]))
+    if args[0] == "--open":
+        if len(args) < 2:
+            print("give a slug")
+            return 1
+        return open_context(args[1], session, device)
+    if "--remember" in args:
+        where = "profile"
+        if "--where" in args:
+            i = args.index("--where")
+            where = args[i + 1] if i + 1 < len(args) else ""
+            if not where.strip():
+                print("give a place after --where: profile, personal, rules or a context")
+                return 1
+            args = args[:i] + args[i + 2:]
+        args.remove("--remember")
+        return remember(" ".join(args), where)
     slug = None
     if args[0] in ("--context", "--client"):
         if len(args) < 3:

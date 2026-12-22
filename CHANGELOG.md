@@ -6,6 +6,46 @@ All notable changes to this template are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-22
+
+### Added
+
+- `python tools/note.py --remember "<text>" [--where profile|personal|rules|<context>]`, the same as the `remember`
+  tool of the Alter Ego connector. The default is the profile (`identity.md`, or `profile/identity.md` in the
+  grouped layout), `personal` is `personal.md` when it exists (else the profile), `rules` is `preferences.md`
+  and only for a working rule the user asked for, and a context name (also through `aliases.md` and one group
+  deep) is the README of that context. The same line (case and spacing ignored) is never added twice, an empty
+  text and a text over 20,000 bytes are refused, secrets are masked by `redact.py` before anything is written,
+  and rules above 9,000 characters give a warning. Like the connector it writes no journal line.
+- `auto_journal.py` commits and pushes `identity.md`, `personal.md`, `preferences.md` and `profile/` with its
+  sync, so a remembered line leaves the device like a journal line.
+- `note.py --open <slug>`, the local `open_context`: the `RULES.md` of its kind, the README and the recent
+  journal lines (without the lines of the hooks), and it makes the context the context of the session.
+- `note.py --new-knowledge <slug> "<description>"`, and `--new-client` and `--new-project` take an optional
+  description that replaces the placeholder line of the README. A new context gets the journal line
+  "Context created.".
+- `preferences.md`, `WORKFLOW.md` and `README.md` say when the agent calls `--remember`: "from now on",
+  "remember that" or a correction of how it works. Facts about the user go to the profile, ways of working to
+  the rules. Never passwords or other secrets.
+- `tests/test_remember.py`.
+
+### Changed
+
+- `session_start.py` injects what the connector's `start` gives, as far as it fits: the rules (always whole),
+  the profile (not while it is only the template), a navigation file next to the rules (`navigation.md` or
+  `navigatie.md`), the contexts per kind (clients, projects, knowledge, one group deep), the playbooks
+  (`playbooks/` or `skills/`) and a line with the length budget. An extra that does not fit is replaced by a
+  pointer, the rules are never cut. The limit is 9,800 characters because Claude Code cuts a hook text above
+  roughly 10,000, and the start text is shorter.
+- The sample `preferences.md` is a few lines shorter, so the default start text fits.
+
+### Fixed
+
+- The sync lock holds the pid of the process that took it. A lock left by a process that died is taken over
+  after 5 seconds instead of blocking every sync for 10 minutes; a lock of a running process is respected.
+- A stale `.git/index.lock` (left by an aborted git: timeout, kill, full disk) is removed when it is older than 2 minutes and no git process
+  is active, so it no longer blocks every later sync.
+
 ## [0.9.0] - 2026-12-22
 
 ### Added
