@@ -6,6 +6,15 @@ All notable changes to this template are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.8.1] - 2026-12-22
+
+### Changed
+
+- `README.md` catches up with the Alter Ego connector: SharePoint, Azure Blob Storage and Amazon S3 (and
+  S3-compatible storage) as storage options, Mistral among the chats, the history import, the journal hooks
+  for Claude Code and Codex, the grouped folder layout and `aliases.md` it reads, and the encrypted outbox.
+  The table on concurrent writes lists SharePoint, Azure Blob Storage and Amazon S3.
+
 ### Fixed
 
 - `tools/run_routine.sh` compares the allowed hours as numbers, so an hour below 10 written as `8` matches

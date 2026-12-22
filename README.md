@@ -4,7 +4,8 @@
 >
 > 1. In Claude, go to **Customize**, then **Connectors**, click **+ Add**, then **Add custom connector**.
 > 2. Enter a name (for example Alter Ego) and paste `https://alterego.cafeboon.com/mcp`, then click **Continue** and **Add**.
-> 3. Sign in and choose where your memory lives: OneDrive, Google Drive, Dropbox, GitHub or Azure DevOps.
+> 3. Sign in and choose where your memory lives: OneDrive, SharePoint, Google Drive, Dropbox, GitHub, Azure DevOps,
+>    Azure Blob Storage or Amazon S3 (also S3-compatible storage such as Cloudflare R2, Backblaze B2 or MinIO).
 > 4. Switch the connector on in a chat (**+**, then **Connectors**). Setup per storage and troubleshooting:
 >    [alterego.cafeboon.com/docs.html](https://alterego.cafeboon.com/docs.html).
 >
@@ -14,7 +15,7 @@
 **Your cloud alter ego for AI coding agents.** It remembers what you did yesterday, on which laptop,
 with which account, and makes every agent follow your rules.
 
-cloud-alter-ego is a Git repo that becomes the shared memory of every agent you work with: Claude
+This repo is a Git repo that becomes the shared memory of every agent you work with: Claude
 Code on any account and any device (including Remote Control from your phone) and Codex. Hooks inject
 your working rules at the start of every session, log every question and answer into a journal per
 client or project, save full transcripts at the end, and push it all, so every device and account
@@ -34,14 +35,20 @@ There are two ways to get the same memory:
 
 - **This repo** is for people who work with Claude Code or Codex on their own machines. Hooks log every turn,
   save transcripts and inject your rules without the agent having to remember anything.
-- **The Alter Ego connector**, a remote MCP server, is for chats in Claude, ChatGPT, Gemini and any AI chat with MCP, on the
-  web or the phone, without installing anything. It logs every question by itself, so you do not have to put
-  anything in your own account or settings, and you can have instructions saved for a client, project, task or tool.
-  It keeps the memory in your own OneDrive, Google Drive, Dropbox, GitHub or Azure DevOps.
+- **The Alter Ego connector**, a remote MCP server, is for chats in Claude, ChatGPT, Gemini, Mistral and any AI chat
+  with MCP, on the web or the phone, without installing anything. It logs every question by itself, so you do not
+  have to put anything in your own account or settings, and you can have instructions saved for a client, project,
+  task or tool. It keeps the memory in your own OneDrive, SharePoint, Google Drive, Dropbox, GitHub, Azure DevOps,
+  Azure Blob Storage or Amazon S3 (or S3-compatible) storage, and it can start from the export of your earlier
+  ChatGPT, Claude or Gemini history ([start with your history](https://alterego.cafeboon.com/start-with-your-history.html)).
+  Claude Code and Codex can use the connector too, with optional journal hooks that a one-line installer adds
+  ([coding agents](https://alterego.cafeboon.com/coding-agents.html)).
 
 They work together: point the connector at the GitHub or Azure DevOps copy of this repo and it reads
 `preferences.md`, `identity.md`, `clients/`, `projects/` and `skills/` as they are, and writes journal
-lines in the same format.
+lines in the same format. It also reads a grouped layout of the same folder (`profile/preferences.md`,
+`playbooks/`, `knowledge/` and a general `journal/` at the top) without moving anything, and a renamed
+context keeps answering to its old name through `aliases.md` (lines like `old -> new`).
 
 ## Get started
 
@@ -141,16 +148,21 @@ that it answers with an error and writes nothing.
 | --- | --- | --- | --- |
 | GitHub | file `sha` is checked, retry on a conflict | same check, but it writes your text again after a retry, so the last write wins | one commit per write |
 | Azure DevOps | the branch head is checked, retry on a conflict | same check, last write wins | one commit per write |
-| OneDrive | `eTag` is checked, retry on a conflict | no check, last write wins | none from the connector |
+| OneDrive and SharePoint | `eTag` is checked, retry on a conflict | no check, last write wins | none from the connector |
 | Dropbox | file `rev` is checked, retry on a conflict | no check, last write wins | none from the connector |
+| Azure Blob Storage | blob `ETag` is checked, retry on a conflict | no check, last write wins | none from the connector |
 | Google Drive | no version check, only the lock inside the connector | no check, last write wins | none from the connector |
+| Amazon S3 | no version check, only the lock inside the connector | no check, last write wins | none from the connector |
 
 So two assistants that log or remember at the same moment both get their line saved on every storage,
-as long as they go through the same connector. On Google Drive a change made outside the connector
+as long as they go through the same connector. When the storage fails after the retries, the connector keeps
+the line encrypted on its server and writes it as soon as the storage accepts it again, for up to 7 days.
+On Google Drive and Amazon S3 a change made outside the connector
 between its read and its write, such as a manual edit, is overwritten. Two assistants that use
 `write_file` on the same file at the same moment end with the text of the one that wrote last, on every
-storage. The connector does not read, compare or restore older versions. OneDrive, Google Drive and
-Dropbox keep file versions themselves, according to your own account and plan.
+storage. The connector does not read, compare or restore older versions. OneDrive, SharePoint, Google Drive
+and Dropbox keep file versions themselves, according to your own account and plan, and Azure Blob Storage and
+Amazon S3 do so when versioning is on for the container or bucket.
 
 ## Requirements
 
