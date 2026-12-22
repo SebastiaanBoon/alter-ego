@@ -3,7 +3,9 @@ SessionEnd hook: saves a Claude Code transcript in the folder of the active cont
 
 Reads the hook payload (JSON) from stdin, finds the context of this session (.current-context.d/<session_id>, else the device
 default .current-context), and
-writes the raw .jsonl plus a readable .md to <clients|projects>/<slug>/sessions/. Then commits
+writes the raw .jsonl plus a readable .md to <clients|projects|knowledge>/<slug>/sessions/ (the general
+journal keeps its sessions/ next to its journal/). It replaces the live session files that
+auto_journal.py wrote during the session. Then commits
 everything that changed in the repo, pulls with rebase (other devices push too) and pushes.
 
 Manual use: python tools/save_session.py <transcript_path> [context-slug]
@@ -12,13 +14,14 @@ import datetime
 import glob
 import json
 import os
+import re
 import subprocess
 import sys
 
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(BASE, "tools"))
 import note  # noqa: E402
-from redact import redact  # noqa: E402
+from redact import SYSTEM_BLOCKS, redact  # noqa: E402
 
 MAX_JSONL_BYTES = 50 * 1024 * 1024
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -41,7 +44,7 @@ def read_payload():
 def active_context(payload):
     override = payload.get("context_override")
     if override and note.context_dir(override):
-        return override
+        return note.canonical(override)
     return note.current_context(payload.get("session_id"))
 
 
@@ -81,7 +84,7 @@ def jsonl_to_md(transcript_path):
             role = msg.get("role")
             if role not in ("user", "assistant"):
                 continue
-            text = block_text(msg.get("content"))
+            text = SYSTEM_BLOCKS.sub(" ", block_text(msg.get("content")))  # injected blocks are not the user's words
             if not text.strip():
                 continue
             who = "User" if role == "user" else "Claude"
@@ -90,6 +93,19 @@ def jsonl_to_md(transcript_path):
                 title = text.strip().split("\n")[0][:80]
             lines_out.append("### " + who + " (" + ts + ")\n\n" + text.strip() + "\n")
     return "# Session: " + (title or "untitled") + "\n\n" + "\n".join(lines_out)
+
+
+def drop_live_files(session_id):
+    """auto_journal.py keeps a live file per session (YYYY-MM-DD-<id>.md), possibly in more than one context
+    when the session moved. The full transcript replaces them."""
+    live = re.compile(r"\d{4}-\d{2}-\d{2}-" + re.escape(re.sub(r"[^A-Za-z0-9-]", "", session_id)[:8]) + r"\.md")
+    parents = [note.journal_parent(note.FALLBACK)] + [note.context_dir(n) for _, n in note.all_contexts()]
+    for parent in parents:
+        folder = os.path.join(parent or "", "sessions")
+        if os.path.isdir(folder):
+            for name in os.listdir(folder):
+                if live.fullmatch(name):
+                    os.remove(os.path.join(folder, name))
 
 
 def git(*args, timeout=60):
@@ -106,8 +122,9 @@ def main():
     session_id = payload.get("session_id") or os.path.splitext(os.path.basename(tp))[0]
     base_name = datetime.datetime.now().strftime("%Y-%m-%d-%H%M%S") + "-" + session_id[:8]
 
-    dest_dir = os.path.join(note.context_dir(slug) or note.context_dir(note.FALLBACK), "sessions")
+    dest_dir = os.path.join(note.journal_parent(slug), "sessions")
     os.makedirs(dest_dir, exist_ok=True)
+    drop_live_files(session_id)
     # A transcript only grows, so the newest save of a session contains every earlier one.
     for old in glob.glob(os.path.join(dest_dir, "*-" + session_id[:8] + ".*")):
         os.remove(old)

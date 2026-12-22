@@ -88,9 +88,9 @@ Everything else is optional: take what fits your work.
 | [projects/](projects/README.md) | One folder per own project, plus the infrastructure they share |
 | [WORKFLOW.md](WORKFLOW.md) | How the hooks, contexts and syncing work |
 | `tools/install.py` | Registers the hooks, undo with `--uninstall` |
-| `tools/session_start.py`, `auto_journal.py`, `save_session.py`, `block_ai_attribution.py`, `force_delegation.py` | The hooks: inject rules, log every turn, save the transcript, block AI attribution, push execution work to a cheaper agent |
-| `tools/note.py` | Journal lines and contexts |
-| `tools/redact.py` | Masks tokens, keys and passwords in every journal line and saved transcript before it is pushed |
+| `tools/session_start.py`, `auto_journal.py`, `save_session.py`, `block_ai_attribution.py`, `force_delegation.py` | The hooks: inject rules, log every question, answer and subagent result (full masked text in a session file), save the transcript, block AI attribution, push execution work to a cheaper agent |
+| `tools/note.py` | Journal lines and contexts (clients, projects, knowledge, both folder layouts, `aliases.md`) |
+| `tools/redact.py` | Masks tokens, keys and passwords (also one written in a sentence) in every journal line and saved transcript before it is pushed, drops injected system blocks and cuts automatic lines at 400 characters |
 | [tests/](tests/) | `python -m pytest -q tests` |
 | [CHANGELOG.md](CHANGELOG.md) | What changed per release |
 
@@ -123,6 +123,7 @@ Everything else is optional: take what fits your work.
 - Never store secrets here. Resource names are fine, keys and passwords are not. As a safety net
   `tools/redact.py` masks known token formats, private keys and `password=`-style values in journals and
   transcripts. It does not catch everything, so still keep secrets out of chats.
+- `aliases.md` (optional, lines like `old-name -> new-name`) lets a renamed context keep answering to its old name.
 - `.current-context`, `.current-context.d/`, `.auto-journal/` and `tools/sessions.json` are local and gitignored.
 - The hooks never fail hard: errors go to `.auto-journal/errors.log` and a session never gets stuck.
 - Journals use a union merge (`.gitattributes`), so parallel sessions never block each other on a
