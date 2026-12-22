@@ -6,6 +6,45 @@ All notable changes to this template are listed here. The format follows
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-12-22
+
+### Added
+
+- `auto_journal.py` records the result of every subagent (`SubagentStop` hook, registered by
+  `session_start.py` and listed in `install.py`): one line with its task and its result. Internal agents
+  without a type are skipped.
+- A session file next to the journal, `sessions/YYYY-MM-DD-<session>.md`, with the whole masked text of every
+  question, answer and subagent result (20,000 characters per message, 1.5 MB per file). `save_session.py`
+  replaces it with the full transcript at the end of the session, also when the session moved to another
+  context.
+- An answer that starts without a question of the user (a finished background task, a message from another
+  session) is always recorded. It goes to the context of a line the agent wrote itself in the last half hour
+  when it clearly shares words with it (at least three) and no other context matches as well.
+- A line written with `note.py --context <slug>` sets the context of the running turn: its answer goes there,
+  with the question, and the next question starts in the context of the session again.
+- `note.py` and the hooks read contexts in `knowledge/` (also one group deep, `career/cv` or just `cv`), the
+  grouped layout (general journal and `sessions/` in a `journal/` folder at the top, `preferences.md` in
+  `profile/`) next to the classic one, and `aliases.md` (lines like `old -> new`) for renamed contexts.
+- `tests/test_logging.py` for all of the above.
+
+### Changed
+
+- Automatic journal lines are cut at 400 characters (were 180 for a question and 260 for an answer), and an
+  answer is its own line (`A: ...`) instead of `Q: (answer) | A: ...`. Secrets are masked before cutting, and
+  injected blocks (`<system-reminder>`, `<task-notification>`, `<cross-session-message>`, `<local-command-*>`)
+  are left out of lines and of the readable session `.md`.
+- `auto_journal.py` adds `knowledge/`, `journal/` and `sessions/` to the automatic commit, only the folders
+  that exist.
+- `tools/redact.py` also holds `turn_line()` and `session_text()`.
+
+### Fixed
+
+- `redact.py` masks an Entra ID client secret glued to a word, `csrf_token` values and a password written
+  out in a sentence, also in Dutch (`the VNC password is ...`, `het wachtwoord is ...`, `wachtwoord: ...`).
+  A sentence like "the password is required" is left alone.
+- A prompt with an image (a list of blocks) no longer breaks the hook, and a task notification no longer
+  counts as the last question.
+
 ## [0.8.1] - 2026-12-22
 
 ### Changed

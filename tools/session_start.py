@@ -29,6 +29,7 @@ REQUIRED_HOOKS = [
     ("SessionEnd", None, "save_session.py", 90),
     ("UserPromptSubmit", None, "auto_journal.py", 30),
     ("Stop", None, "auto_journal.py", 30),
+    ("SubagentStop", None, "auto_journal.py", 30),
     ("PreToolUse", "Bash|PowerShell", "block_ai_attribution.py", 10),
     ("PreToolUse", "Read|Grep|Glob|Bash|PowerShell|Agent", "force_delegation.py", 10),
 ]
@@ -53,11 +54,14 @@ preferences.md, and for client or project work its README.md and the newest jour
 
 
 def preferences():
-    try:
-        with open(os.path.join(BASE, "preferences.md"), encoding="utf-8") as f:
-            return f.read().strip()
-    except OSError:
-        return ""
+    """The working rules: preferences.md at the top, or in profile/ in the grouped layout."""
+    for path in ("preferences.md", os.path.join("profile", "preferences.md")):
+        try:
+            with open(os.path.join(BASE, path), encoding="utf-8") as f:
+                return f.read().strip()
+        except OSError:
+            continue
+    return ""
 
 
 def pull_latest():
@@ -202,7 +206,7 @@ def main():
     lines = [
         "cloud-alter-ego (your shared memory: context, working rules, clients and projects) lives in " + BASE + ".",
         target_line,
-        "For client or project work, first read its README.md and the newest file in its journal/ folder.",
+        "For client or project work, first read its README.md and the newest file in its journal/ folder (a renamed context still answers to its old name, see aliases.md).",
         "Set the context as soon as it is known: " + note_cmd + " --set <slug>, for this session only (note.py reads CLAUDE_CODE_SESSION_ID; without it add --session " + (session or "<session id>") + "). See --list, create with --new-client or --new-project.",
         "Every question and answer is logged to the journal automatically and pushed right away (tools/auto_journal.py). "
         "On top of that, write 1 meaningful line per turn with " + note_cmd + " \"<what happened and what came out of it>\": "

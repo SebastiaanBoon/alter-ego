@@ -8,8 +8,9 @@ meaningful layer is one short line per turn that the agent writes itself.
 | Event | Script | What it does |
 |---|---|---|
 | SessionStart | `tools/session_start.py` | Pulls the repo, repairs every Claude config on the machine, injects where the repo is, the active context and the full `preferences.md` |
-| UserPromptSubmit | `tools/auto_journal.py` | Writes the question, shortened, to the journal of the active context and pushes in the background |
-| Stop | `tools/auto_journal.py` | Writes the answer, shortened, and pushes; warns when the transcript stops being written |
+| UserPromptSubmit | `tools/auto_journal.py` | Writes the question (at most 400 characters) to the journal of the active context and pushes in the background |
+| Stop | `tools/auto_journal.py` | Writes the answer (at most 400 characters), also an answer that has no question before it, and pushes; warns when the transcript stops being written |
+| SubagentStop | `tools/auto_journal.py` | Writes one line per finished subagent: its task and its result |
 | SessionEnd | `tools/save_session.py` | Saves the raw transcript and a readable `.md` in the context's `sessions/`, commits everything, pulls with rebase and pushes |
 | PreToolUse (Bash, PowerShell) | `tools/block_ai_attribution.py` | Blocks any command with an AI attribution line |
 | PreToolUse (Read, Grep, Glob, Bash, PowerShell, Agent) | `tools/force_delegation.py` | In a session on the largest model, blocks the 13th direct Read or shell call in a row until an agent on Sonnet or Haiku has been started |
@@ -19,6 +20,25 @@ Code config on the machine in line by itself (`~/.claude`, any `~/.claude-<name>
 `CLAUDE_CONFIG_DIR`): same hooks, same pointer block in the global `CLAUDE.md`. An account that is not
 set up yet repairs itself as soon as any account on the same machine starts a session. New hooks work
 from the next session start.
+
+## What a journal line contains
+
+- One line per question and per answer, at most 400 characters, with secrets masked first (so a secret
+  is never cut in half) and injected blocks (`<system-reminder>`, `<task-notification>`,
+  `<cross-session-message>`, `<local-command-*>`) left out.
+- The whole masked text (20,000 characters per message) goes to a session file next to the journal,
+  `sessions/YYYY-MM-DD-<session>.md`, one entry per question, answer and subagent result, up to 1.5 MB.
+  When the session ends, `save_session.py` replaces it with the full transcript. The journal keeps the
+  short line, the session file keeps the rest.
+- An answer that starts without a question (a finished background task, a message from another session)
+  is always recorded. It goes to the context of a line the agent wrote itself in the last half hour when
+  it clearly shares words with it and no other context matches as well; otherwise to the context of the
+  session.
+- A line the agent writes with `note.py --context <slug>` makes that context the context of the running
+  turn: the answer of that turn goes there too, together with the question. The next question starts in
+  the context of the session again. `--set` changes the context of the session itself.
+- `redact.py` also masks an Entra ID client secret glued to a word, `csrf_token` values and a password
+  written out in a sentence (`the VNC password is ...`, `wachtwoord: ...`).
 
 ## Codex
 
@@ -31,10 +51,14 @@ Codex has no session-start hook. `install.py` therefore:
 
 ## Contexts
 
-A context is a folder in `clients/` or `projects/`. The active one is set per session in
+A context is a folder in `clients/`, `projects/` or `knowledge/` (one group deep is fine:
+`knowledge/career/cv` is `career/cv`, or just `cv`). The active one is set per session in
 `.current-context.d/<session id>`, so parallel sessions each keep their own. `.current-context` is the
 device default for sessions that did not set one (both local and gitignored). Without either, everything
-lands in `clients/_unsorted/`. The session id comes from `CLAUDE_CODE_SESSION_ID` or `--session <id>`.
+lands in the general journal: `clients/_unsorted/journal`, or a `journal/` folder at the top of the repo when
+you use the grouped layout (`profile/preferences.md`, `playbooks/`, `knowledge/`, `journal/`, `sessions/`).
+Both layouts are read and written as they are, nothing is moved. A renamed context keeps answering to its
+old name through `aliases.md` at the top (lines like `old-name -> new-name`). The session id comes from `CLAUDE_CODE_SESSION_ID` or `--session <id>`.
 
 ```
 python tools/note.py --new-client acme        # create from the template and make it active

@@ -7,6 +7,7 @@ What it does:
        SessionStart      -> tools/session_start.py   (inject rules, self-heal configs)
        UserPromptSubmit  -> tools/auto_journal.py    (log the question, push)
        Stop              -> tools/auto_journal.py    (log the answer, push)
+       SubagentStop      -> tools/auto_journal.py    (log the result of every subagent)
        SessionEnd        -> tools/save_session.py    (save the transcript, commit, push)
        PreToolUse        -> tools/block_ai_attribution.py (no AI attribution in commits)
        PreToolUse        -> tools/force_delegation.py (execution work goes to a cheaper agent)
@@ -43,7 +44,7 @@ AGENTS_BLOCK = """
 
 Your context, working rules, clients and projects live in the Git repo {base}.
 Codex has no session-start hook, so do this yourself at the start of every session:
-- Read {base}/preferences.md and follow it. Those rules always apply.
+- Read {base}/preferences.md (or {base}/profile/preferences.md) and follow it. Those rules always apply.
 - For client or project work, read its README.md and the newest file in its journal/ folder.
 - Set the context once it is known: {py} {note} --set <slug>
 - Write 1 meaningful line per turn: {py} {note} "<what happened and what came out of it>"

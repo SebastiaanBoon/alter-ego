@@ -13,6 +13,16 @@ sys.path.insert(0, TOOLS)
 import note  # noqa: E402
 from redact import MASK, redact  # noqa: E402
 
+
+@pytest.fixture(autouse=True)
+def _scratch_repo(tmp_path, monkeypatch):
+    """Nothing in these tests may write into the real repo (journals, markers, .auto-journal)."""
+    monkeypatch.setattr(note, "BASE", str(tmp_path))
+    monkeypatch.setattr(note, "MARKER", str(tmp_path / ".current-context"))
+    monkeypatch.setattr(note, "SESSION_DIR", str(tmp_path / ".current-context.d"))
+    monkeypatch.setattr(note, "ALIASES", str(tmp_path / "aliases.md"))
+    monkeypatch.setattr(note, "RECENT", str(tmp_path / ".auto-journal" / "touched"))
+
 SECRETS = [
     "ghp_" + "a1B2" * 9,
     "github_pat_" + "x9" * 30,
@@ -58,7 +68,6 @@ def test_masked_transcript_lines_stay_valid_json():
 
 
 def test_journal_lines_are_masked(tmp_path, monkeypatch):
-    monkeypatch.setattr(note, "BASE", str(tmp_path))
     (tmp_path / "projects" / "demo").mkdir(parents=True)
     with __import__("contextlib").redirect_stdout(io.StringIO()):
         note.append("demo", "deployed with key sk-ant-api03-" + "k" * 40)

@@ -2,12 +2,18 @@
 Writes a journal line after every question and every answer, without the agent having to
 remember it, and pushes the journals right away.
 
+What a line is: one line of at most 400 characters per question and per answer, secrets masked and
+injected blocks (<system-reminder>, <task-notification>, ...) left out. The whole masked text goes to a
+session file next to the journal (sessions/YYYY-MM-DD-<session>.md), which save_session.py replaces by
+the full transcript when the session ends. An answer that starts without a question of the user (a
+finished background task) is always recorded. The result of every subagent is recorded too.
+
 Why: when logging depends on the model calling note.py itself, conversations get lost. And
 sessions are only saved at SessionEnd, while Remote Control sessions hardly ever end. This makes
 the logging independent of the model.
 
 Calls:
-  Claude Code, UserPromptSubmit and Stop hooks (JSON on stdin):
+  Claude Code, UserPromptSubmit, Stop and SubagentStop hooks (JSON on stdin):
       python tools/auto_journal.py
   Codex, notify (JSON as the last argument). An existing notify program is chained first, so
   whatever you already had there keeps working:
@@ -32,6 +38,7 @@ import time
 BASE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(BASE, "tools"))
 import note  # noqa: E402
+from redact import session_text, turn_line  # noqa: E402
 
 STATE = os.path.join(BASE, ".auto-journal")
 SYNC_STAMP = os.path.join(STATE, "last-sync")
@@ -39,6 +46,8 @@ LAST_LINE = os.path.join(STATE, "last-line")
 LOCK = os.path.join(STATE, "sync.lock")
 LOG = os.path.join(STATE, "errors.log")
 STATUS = os.path.join(STATE, "sync-status.json")
+SESSION_FILE_LIMIT = 1_500_000  # bytes; a session file that is this big stops growing
+ORPHAN_WORDS = 3  # words an answer without a question must share with a line the agent wrote
 SYNC_EVERY = 0  # right after every question and answer; the lock prevents parallel syncs
 # Without this flag Windows opens a console window for every git and python call.
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -82,20 +91,42 @@ def texts(content, kind):
 SYSTEM_MARKERS = ("<task-notification", "<cross-session-message", "[SYSTEM NOTIFICATION", "<local-command-")
 
 
-def prompt_text(e):
-    """Text of a real question, or "". A message sent during a running turn is stored as an
-    attachment of type queued_command in the transcript; task notifications, messages from other
-    sessions and local command output are not questions."""
+def as_text(value):
+    """A prompt is a string, or a list of blocks when an image is attached."""
+    return value if isinstance(value, str) else " ".join(texts(value, "assistant"))
+
+
+def entry_text(e):
+    """(kind, text) of an entry that starts a turn: kind "prompt" for a real question, "system" for a task
+    notification, a message from another session or local command output; None for anything else. A message
+    sent during a running turn is stored as an attachment of type queued_command in the transcript."""
     if e.get("type") == "attachment":
         a = e.get("attachment") or {}
-        return a.get("prompt") or "" if a.get("type") == "queued_command" else ""
-    if e.get("type") != "user" or e.get("isMeta"):
-        return ""
-    t = " ".join(texts(e.get("message", {}).get("content"), "user"))
-    return "" if any(m in t for m in SYSTEM_MARKERS) else t
+        if a.get("type") != "queued_command":
+            return None, ""
+        t = as_text(a.get("prompt") or "")
+    elif e.get("type") == "user" and not e.get("isMeta"):
+        content = e.get("message", {}).get("content")
+        if isinstance(content, list) and not texts(content, "assistant"):
+            return None, ""  # only tool results
+        t = " ".join(texts(content, "user"))
+    else:
+        return None, ""
+    if not t.strip():
+        return None, ""
+    return ("system" if any(m in t for m in SYSTEM_MARKERS) else "prompt"), t
+
+
+def prompt_text(e):
+    """Text of a real question, or "". Task notifications, messages from other sessions and local
+    command output are not questions."""
+    kind, text = entry_text(e)
+    return text if kind == "prompt" else ""
 
 
 def from_claude(hook):
+    """(who, question, answer) of the turn that just ended. The question is "" when the turn started without one
+    (a task notification, a message from another session): the answer is recorded all the same."""
     path = hook.get("transcript_path")
     if not path or not os.path.exists(path):
         return None
@@ -109,20 +140,20 @@ def from_claude(hook):
         if e.get("type") == "custom-title":
             title = e.get("customTitle") or title
         entries.append(e)
-    prompt_idx = None
+    start_idx, kind, text = None, None, ""
     for i in range(len(entries) - 1, -1, -1):
-        if clean(prompt_text(entries[i]), 400):
-            prompt_idx = i
+        k, t = entry_text(entries[i])
+        if k and (k == "system" or turn_line(t)):
+            start_idx, kind, text = i, k, t
             break
-    if prompt_idx is None:
+    if start_idx is None:
         return None
-    prompt = prompt_text(entries[prompt_idx])
     answer = []
-    for e in entries[prompt_idx + 1:]:
+    for e in entries[start_idx + 1:]:
         if e.get("type") == "assistant":
             answer.extend(texts(e.get("message", {}).get("content"), "assistant"))
     who = "claude " + (title or hook.get("session_id", "")[:8])
-    return who, prompt, answer[-1] if answer else ""
+    return who, text if kind == "prompt" else "", answer[-1] if answer else ""
 
 
 def session_name(hook):
@@ -144,9 +175,10 @@ def prompt_state(session_id):
 def on_prompt(hook):
     """UserPromptSubmit: log the question right away, independent of the transcript."""
     prompt = hook.get("prompt") or ""
-    if not clean(prompt, 180) or any(m in prompt for m in SYSTEM_MARKERS):
+    if not turn_line(prompt) or any(m in prompt for m in SYSTEM_MARKERS):
         return
     os.makedirs(STATE, exist_ok=True)
+    note.clear_touched(hook.get("session_id"))  # a new question: the context of the previous turn is done
     with open(prompt_state(hook.get("session_id")), "w", encoding="utf-8") as f:
         f.write(prompt)
     write("claude " + (session_name(hook) or ""), prompt, "", hook.get("session_id"))
@@ -159,8 +191,9 @@ def on_prompt(hook):
 
 def on_stop(hook):
     """Stop: log the answer, and warn when the transcript is not being written."""
+    session = hook.get("session_id")
     result = from_claude(hook)
-    state = prompt_state(hook.get("session_id"))
+    state = prompt_state(session)
     asked = ""
     if os.path.exists(state):
         with open(state, encoding="utf-8") as f:
@@ -168,13 +201,60 @@ def on_stop(hook):
     if not result:
         return
     who, prompt, answer = result
-    if asked and clean(asked, 180) != clean(prompt, 180):
+    if prompt and asked and clean(asked, 180) != clean(prompt, 180):
         with contextlib.redirect_stdout(io.StringIO()):
-            note.append(note.current_context(hook.get("session_id")), "[auto " + who + "] WARNING: the transcript of this session is not "
+            note.append(note.current_context(session), "[auto " + who + "] WARNING: the transcript of this session is not "
                         "being written (the last question is missing). Probably two processes run on the same "
                         "session. See skills/remote-control-sessions.md.")
         return
-    write(who, "(answer)", answer, hook.get("session_id"))
+    if prompt:
+        write(who, "", answer, session, asked=prompt)
+    else:  # an answer without a question of the user: always recorded
+        write(who, "", answer, session, asked="", orphan=True)
+    note.clear_touched(session)
+    maybe_start_sync()
+
+
+def subagent_transcript(path):
+    """(task, model) from the subagent's own transcript: its first user message and first model."""
+    prompt, model = "", ""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        for line in f:
+            try:
+                e = json.loads(line)
+            except ValueError:
+                continue
+            m = e.get("message") or {}
+            if not prompt and e.get("type") == "user":
+                prompt = as_text(m.get("content"))
+            if not model and e.get("type") == "assistant":
+                model = m.get("model") or ""
+            if prompt and model:
+                break
+    return prompt, model
+
+
+def on_subagent(hook):
+    """SubagentStop: one line per finished subagent in the journal of the main session. Fields as documented for
+    Claude Code hooks: agent_type, agent_transcript_path, last_assistant_message. Claude Code's own internal
+    agents (prompt suggestions) have an empty agent_type and are skipped."""
+    kind = (hook.get("agent_type") or "").strip()
+    if not kind:
+        return
+    path = hook.get("agent_transcript_path")
+    prompt = ""
+    if path and os.path.exists(path):
+        try:
+            prompt = subagent_transcript(path)[0]
+        except OSError:
+            pass
+    answer = as_text(hook.get("last_assistant_message") or "")
+    line = ("[auto subagent " + turn_line(kind, 60) + "] task: " + (turn_line(prompt, 200) or "(unknown)")
+            + " | result: " + (turn_line(answer) or "(empty)"))
+    slug = turn_context(hook.get("session_id"))
+    append_line(slug, line)
+    write_session(slug, hook.get("session_id"), "claude", "Subagent " + kind,
+                  "Task: " + session_text(prompt) + "\n\nResult: " + session_text(answer))
     maybe_start_sync()
 
 
@@ -189,13 +269,70 @@ def from_codex(payload):
     return "codex " + thread, prompt, answer, thread_id or None
 
 
-def write(who, prompt, answer, session=None):
-    """session: session id from the hook, for the context of that session (see note.py)."""
-    p = clean(prompt, 180)
-    if not p:
+def words(text):
+    return set(re.findall(r"[a-z0-9]{4,}", (text or "").lower()))
+
+
+def orphan_context(answer):
+    """The context of a line the agent wrote itself a moment ago, when this answer (which has no question
+    before it) clearly shares words with it and no other context matches as well. Else ""."""
+    try:
+        with open(os.path.join(STATE, "recent-notes.json"), encoding="utf-8") as f:
+            items = json.load(f)
+    except (OSError, ValueError):
+        return ""
+    mine = words(answer)
+    scored = sorted(((len(mine & words(i.get("text"))), i["slug"]) for i in items
+                     if time.time() - i.get("time", 0) < note.RECENT_TTL and note.context_dir(i.get("slug"))), reverse=True)
+    if not scored or scored[0][0] < ORPHAN_WORDS:
+        return ""
+    if any(n == scored[0][0] and slug != scored[0][1] for n, slug in scored[1:]):
+        return ""  # two contexts match equally well: do not guess
+    return scored[0][1]
+
+
+def turn_context(session, answer=None):
+    """Context of this turn: the one the agent wrote to explicitly during the turn (note.py --context), else for
+    an answer without a question the one of a matching line it wrote, else the context of the session."""
+    return (note.touched(session) or (orphan_context(answer) if answer else "")
+            or note.current_context(session))
+
+
+def append_line(slug, line):
+    with contextlib.redirect_stdout(io.StringIO()):
+        note.append(slug, line)
+
+
+def write_session(slug, session, who, role, text):
+    """Append the whole masked message to the session file next to the journal. It stays until save_session.py
+    replaces it with the full transcript at the end of the session."""
+    if not text or not text.strip() or not session:
         return
-    a = clean(answer, 260)
-    line = "[auto " + who.strip() + "] Q: " + p + (" | A: " + a if a else "")
+    key = re.sub(r"[^A-Za-z0-9-]", "", str(session))[:8]
+    now = datetime.datetime.now()
+    folder = os.path.join(note.journal_parent(slug), "sessions")
+    path = os.path.join(folder, now.strftime("%Y-%m-%d") + "-" + key + ".md")
+    if os.path.exists(path) and os.path.getsize(path) > SESSION_FILE_LIMIT:
+        return
+    os.makedirs(folder, exist_ok=True)
+    with open(path, "a", encoding="utf-8", newline="\n") as f:
+        if f.tell() == 0:
+            f.write("# Session " + who + "\n\n")
+        f.write("### " + role + " (" + now.strftime("%H:%M") + ")\n\n" + text.strip() + "\n\n")
+
+
+def write(who, prompt, answer, session=None, asked=None, orphan=False):
+    """One journal line and one session file entry. session: session id from the hook, for the context of that
+    session (see note.py). asked: the question of this turn when the answer line has to carry it (the turn
+    moved to another context than its question). orphan: the answer has no question before it."""
+    q = turn_line(prompt)
+    a = turn_line(answer)
+    if not q and not a:
+        return
+    slug = turn_context(session, answer if orphan else None)
+    if a and asked and slug != note.current_context(session):
+        q = turn_line(asked, 150)  # the question stays with its answer in the other context
+    line = "[auto " + who.strip() + "] " + ("Q: " + q if q else "") + (" | " if q and a else "") + ("A: " + a if a else "")
     os.makedirs(STATE, exist_ok=True)
     if os.path.exists(LAST_LINE):
         with open(LAST_LINE, encoding="utf-8") as f:
@@ -203,8 +340,12 @@ def write(who, prompt, answer, session=None):
                 return
     with open(LAST_LINE, "w", encoding="utf-8") as f:
         f.write(line)
-    with contextlib.redirect_stdout(io.StringIO()):
-        note.append(note.current_context(session), line)
+    append_line(slug, line)
+    name = who.split(" ")[0]
+    if prompt:
+        write_session(slug, session or who, name, "User", session_text(prompt))
+    if answer:
+        write_session(slug, session or who, name, "Assistant", session_text(answer))
 
 
 def maybe_start_sync():
@@ -327,8 +468,9 @@ def sync():
     try:
         error = repair()
         for _ in range(0 if error else 3):
-            # Only clients/ and projects/ are committed here; the rest goes with save_session.py.
-            git("add", "--", "clients", "projects")
+            # Only the context folders and the general journal are committed here; the rest goes with save_session.py.
+            git("add", "--", *[d for d in ("clients", "projects", "knowledge", "journal", "sessions")
+                               if os.path.isdir(os.path.join(BASE, d))])
             if git("diff", "--cached", "--quiet").returncode != 0:
                 r = git("commit", "-m", "Auto-journal " + datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
                 if r.returncode != 0:
@@ -373,6 +515,8 @@ def main():
         hook = json.load(sys.stdin)
         if hook.get("hook_event_name") == "UserPromptSubmit":
             on_prompt(hook)
+        elif hook.get("hook_event_name") == "SubagentStop":
+            on_subagent(hook)
         else:
             on_stop(hook)
     except Exception as e:
