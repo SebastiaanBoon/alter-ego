@@ -3,14 +3,16 @@ SessionStart hook: tells every new Claude Code session where the alter-ego repo 
 context is active, and injects the full preferences.md.
 
 preferences.md is injected verbatim on purpose. Only pointing to the file does not work: agents
-then skip reading it and break the rules. Everything else stays short, it costs tokens on every
-session start.
+then skip reading it and break the rules. Next to it the start gives what the Alter Ego connector
+gives at the start of a chat, as far as it fits the budget: the profile, a navigation file, the
+contexts per kind and the playbooks. Everything else stays short, it costs tokens on every session start.
 
 The same script keeps every Claude Code config on this machine in line (hooks and the CLAUDE.md
 block), so a second account or a new device repairs itself on its first session.
 """
 import json
 import os
+import re
 import subprocess
 import sys
 
@@ -19,8 +21,9 @@ sys.path.insert(0, os.path.join(BASE, "tools"))
 import note  # noqa: E402
 
 PY_EXE = sys.executable
-# Claude Code cuts hook output above roughly 10,000 characters down to a 2 KB preview.
-MAX_CHARS = 9000
+# Claude Code cuts hook output above roughly 10,000 characters down to a 2 KB preview; this leaves a margin.
+MAX_CHARS = 9800
+BUDGET_LINE = 100  # room kept for the budget line at the end
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
 
 # (event, matcher, script, timeout in seconds)
@@ -53,15 +56,62 @@ preferences.md, and for client or project work its README.md and the newest jour
 """
 
 
+def read(path):
+    try:
+        with open(os.path.join(BASE, path), encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return ""
+
+
 def preferences():
     """The working rules: preferences.md at the top, or in profile/ in the grouped layout."""
-    for path in ("preferences.md", os.path.join("profile", "preferences.md")):
-        try:
-            with open(os.path.join(BASE, path), encoding="utf-8") as f:
-                return f.read().strip()
-        except OSError:
-            continue
+    rules, _ = note.memory_files()
+    return read(rules)
+
+
+def profile():
+    """Who the user is (identity.md, or profile/identity.md), empty while it is only the template heading."""
+    _, path = note.memory_files()
+    text = read(path)
+    placeholder = re.compile(r"<[A-Z]")  # <ROLE>, <FOR EXAMPLE ...>
+    filled = [l for l in text.splitlines() if l.lstrip().startswith(("-", "*")) and not placeholder.search(l)]
+    return text if filled else ""  # the shipped template (only placeholders) is not worth injecting
+
+
+def navigation():
+    """A navigation file next to the rules (navigation.md or navigatie.md), as the connector reads it."""
+    folder = os.path.dirname(note.memory_files()[0])
+    for name in ("navigatie.md", "navigation.md"):
+        text = read(os.path.join(folder, name))
+        if text:
+            return text
     return ""
+
+
+def contexts_text():
+    """The contexts per kind (clients, projects, knowledge, a group of knowledge one deep), like start."""
+    found = {}
+    for kind, name in note.all_contexts():
+        found.setdefault(kind, []).append(name)
+    return "\n".join("- " + kind + ": " + ", ".join(sorted(found[kind])) for kind in note.KINDS if kind in found)
+
+
+def playbooks():
+    """The playbooks: files in playbooks/ (or skills/) and one level of groups, README.md left out."""
+    root = os.path.join(BASE, "playbooks" if os.path.isdir(os.path.join(BASE, "playbooks"))
+                        or not os.path.isdir(os.path.join(BASE, "skills")) else "skills")
+    names = []
+    try:
+        for name in sorted(os.listdir(root)):
+            path = os.path.join(root, name)
+            if os.path.isdir(path):
+                names += [name + "/" + n[:-3] for n in sorted(os.listdir(path)) if n.endswith(".md") and n != "README.md"]
+            elif name.endswith(".md") and name != "README.md":
+                names.append(name[:-3])
+    except OSError:
+        pass
+    return os.path.basename(root), names
 
 
 def pull_latest():
@@ -206,19 +256,43 @@ def main():
     lines = [
         "cloud-alter-ego (your shared memory: context, working rules, clients and projects) lives in " + BASE + ".",
         target_line,
-        "For client or project work, first read its README.md and the newest file in its journal/ folder (a renamed context still answers to its old name, see aliases.md).",
-        "Set the context as soon as it is known: " + note_cmd + " --set <slug>, for this session only (note.py reads CLAUDE_CODE_SESSION_ID; without it add --session " + (session or "<session id>") + "). See --list, create with --new-client or --new-project.",
-        "Every question and answer is logged to the journal automatically and pushed right away (tools/auto_journal.py). "
-        "On top of that, write 1 meaningful line per turn with " + note_cmd + " \"<what happened and what came out of it>\": "
-        "the automatic lines are truncated, your line is the summary another AI needs later.",
+        "note.py = " + note_cmd + ". Client or project work: first note.py --open <slug> (README and recent journal; it sets the "
+        "context of this session; an old name works through aliases.md). Also --set <slug> (without CLAUDE_CODE_SESSION_ID add "
+        "--session " + (session or "<session id>") + "), --list, --new-client, --new-project or --new-knowledge <slug>.",
+        "Every question and answer is logged and pushed automatically (tools/auto_journal.py). You add one meaningful line per turn: "
+        "note.py \"<what happened and what came out of it>\" (the automatic lines are truncated, yours is the summary another AI needs later).",
+        "When the user says something should always apply (\"from now on\", \"remember that\", a correction of how you work): "
+        "note.py --remember \"<one short sentence>\". A fact about the user goes to the profile (default), a way of working needs "
+        "--where rules, text for a client or project --where <slug>. Never store passwords, tokens or other secrets.",
     ]
     rules = preferences()
     if rules:
-        lines += ["", "The working rules below always apply, also when nobody asks for them. "
-                  "This is the content of preferences.md; there is no need to open that file separately.", "", rules]
+        lines += ["", "The working rules below (the content of " + note.memory_files()[0] + ") always apply.", "", rules]
+    # The rules come first and are never cut. The rest only goes in when it fits the budget, else it is a pointer.
+    extras = []
+    nav = navigation()
+    if nav:
+        extras.append(("## Navigation", nav, "Navigation: read the navigation file next to the rules."))
+    who = profile()
+    if who:
+        extras.append(("## Profile (" + note.memory_files()[1] + ")", who, "Profile: read " + note.memory_files()[1] + "."))
+    overview = contexts_text()
+    if overview:
+        extras.append(("## Contexts (note.py --open <name>)", overview, "Contexts: see note.py --list."))
+    folder, names = playbooks()
+    if names:
+        extras.append(("## Playbooks (" + folder + "/, read one when the request matches)", ", ".join(names),
+                       "Playbooks: see " + folder + "/."))
+    for heading, body, pointer in extras:
+        size = sum(len(l) + 1 for l in lines)
+        lines += ["", heading + "\n" + body] if size + len(heading) + len(body) + 2 + BUDGET_LINE <= MAX_CHARS else ["", pointer]
     text = "\n".join(lines)
+    if rules:
+        lines += ["", "Budget: the rules are " + str(len(rules)) + " of " + str(note.RULES_LIMIT) + " characters, this start is about "
+                  + str(len(text)) + " of " + str(MAX_CHARS) + "."]
+        text = "\n".join(lines)
     if len(text) > MAX_CHARS:
-        lines.insert(0, "WARNING: preferences.md is too long (" + str(len(text)) + " characters), the working rules arrive "
+        lines.insert(0, "WARNING: the start text is too long (" + str(len(text)) + " characters), the working rules arrive "
                      "truncated. Read preferences.md yourself and make the file shorter.")
     if sync_warning:
         lines.insert(0, sync_warning)

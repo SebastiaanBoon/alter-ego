@@ -48,6 +48,9 @@ LOG = os.path.join(STATE, "errors.log")
 STATUS = os.path.join(STATE, "sync-status.json")
 SESSION_FILE_LIMIT = 1_500_000  # bytes; a session file that is this big stops growing
 ORPHAN_WORDS = 3  # words an answer without a question must share with a line the agent wrote
+# What a sync commits: contexts, journals and the files that note.py --remember writes to (profile, rules, personal)
+SYNC_PATHS = ("clients", "projects", "knowledge", "journal", "sessions", "identity.md", "personal.md",
+              "preferences.md", "profile")
 SYNC_EVERY = 0  # right after every question and answer; the lock prevents parallel syncs
 # Without this flag Windows opens a console window for every git and python call.
 NO_WINDOW = 0x08000000 if os.name == "nt" else 0
@@ -523,9 +526,9 @@ def sync():
     try:
         error = repair()
         for _ in range(0 if error else 3):
-            # Only the context folders and the general journal are committed here; the rest goes with save_session.py.
-            git("add", "--", *[d for d in ("clients", "projects", "knowledge", "journal", "sessions")
-                               if os.path.isdir(os.path.join(BASE, d))])
+            # Only the context folders, the general journal and the files note.py --remember writes are committed
+            # here; the rest goes with save_session.py.
+            git("add", "--", *[d for d in SYNC_PATHS if os.path.exists(os.path.join(BASE, d))])
             if git("diff", "--cached", "--quiet").returncode != 0:
                 r = git("commit", "-m", "Auto-journal " + datetime.datetime.now().strftime("%Y-%m-%d %H:%M"))
                 if r.returncode != 0:

@@ -40,8 +40,6 @@ it, write the command again without that line.
 - Keep solutions simple: as few components as possible.
 - "Push" means all pending changes, each on its own branch. Done is when `git status` is clean and
   everything is on the remote.
-- Permission to run something applies once. Runs the user keeps for themselves: give the exact command.
-- The user is not at the PC: never "do X on the PC", offer a route via their phone.
 - Agent work stays visible: sessions the user can watch, no headless runs.
 
 ## Code
@@ -55,7 +53,6 @@ it, write the command again without that line.
 ## Facts and conclusions
 - Never claim from memory that something is impossible or name a setting from memory: look it up,
   name the source. When the user pushes back on "cannot", look it up anyway.
-- Docs that contradict the UI: check the page date. Your own earlier conclusion is not a fact.
 - "Done" only after checking the real result through the real route (live page, the run itself) over
   the whole population and saved, merged and synced. Else "checked N of M" or "not verified". A
   serious problem seen (sync silent, production broken) goes first in the answer.
@@ -64,7 +61,6 @@ it, write the command again without that line.
 - "Done" also means visible where the user looks (calendar, app, site), not only that the source has it.
   Reread your own work against the question before you answer.
 - "Nothing found" only after a broad search; say what you tried.
-- Check first where something runs (local task, cloud routine, registry) before you act.
 - No draft to a client or colleague while the investigation is unfinished, even if a chat sent one.
 - Before a diagnosis or fix: fresh `git fetch`, `git log` and the journal.
 
@@ -114,5 +110,8 @@ it, write the command again without that line.
   reasoning in preferences-background.md. Learned something reusable: add it to techniques/.
 - This repo should hold everything about the user's work: a new client, project or repo seen in a
   session goes in right away (`tools/note.py --new-client` or `--new-project`), not left in `_unsorted`.
+- "From now on", "remember that" or a correction of how you work: `tools/note.py --remember "<sentence>"`.
+  A fact about the user goes to the profile, a way of working needs `--where rules`, text for one
+  context `--where <slug>`. Never store passwords or other secrets.
 - Knowledge only in a local agent memory file is invisible to others: move it here. Run
   skills/context-doctor.md now and then. A sync WARNING at session start: solve it first.

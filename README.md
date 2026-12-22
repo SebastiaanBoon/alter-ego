@@ -88,8 +88,8 @@ Everything else is optional: take what fits your work.
 | [projects/](projects/README.md) | One folder per own project, plus the infrastructure they share |
 | [WORKFLOW.md](WORKFLOW.md) | How the hooks, contexts and syncing work |
 | `tools/install.py` | Registers the hooks, undo with `--uninstall` |
-| `tools/session_start.py`, `auto_journal.py`, `save_session.py`, `block_ai_attribution.py`, `force_delegation.py` | The hooks: inject rules, log every question, answer and subagent result (full masked text in a session file), save the transcript, block AI attribution, push execution work to a cheaper agent |
-| `tools/note.py` | Journal lines and contexts (clients, projects, knowledge, both folder layouts, `aliases.md`) |
+| `tools/session_start.py`, `auto_journal.py`, `save_session.py`, `block_ai_attribution.py`, `force_delegation.py` | The hooks: inject rules, profile, contexts and playbooks, log every question, answer and subagent result (full masked text in a session file), save the transcript, block AI attribution, push execution work to a cheaper agent |
+| `tools/note.py` | Journal lines, contexts (clients, projects, knowledge, both folder layouts, `aliases.md`), `--open` and `--remember` |
 | `tools/redact.py` | Masks tokens, keys and passwords (also one written in a sentence) in every journal line and saved transcript before it is pushed, drops injected system blocks and cuts automatic lines at 400 characters |
 | [tests/](tests/) | `python -m pytest -q tests` |
 | [CHANGELOG.md](CHANGELOG.md) | What changed per release |
@@ -111,6 +111,10 @@ Everything else is optional: take what fits your work.
 - Tell the agent what you are working on, or set it yourself: `python tools/note.py --set acme`.
   The context is per session, so parallel sessions each log to their own journal.
   The agent reads that client's README and newest journal before it starts.
+- Say "from now on" or "remember that", or correct how the agent works, and it runs
+  `python tools/note.py --remember "..."`: facts about you go to `identity.md`, a working rule to
+  `preferences.md` (only when you ask for a rule), text for one client or project to its README
+  (`--where acme`). The same as the connector's `remember`, see [WORKFLOW.md](WORKFLOW.md).
 - The agent writes one meaningful journal line per turn. The automatic lines from the hooks are a
   safety net, the agent's line is the summary a future session needs.
 - When a session teaches you something reusable, it goes into `techniques/`. A new working rule goes

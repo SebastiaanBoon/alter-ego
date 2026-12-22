@@ -7,7 +7,7 @@ meaningful layer is one short line per turn that the agent writes itself.
 
 | Event | Script | What it does |
 |---|---|---|
-| SessionStart | `tools/session_start.py` | Pulls the repo, repairs every Claude config on the machine, injects where the repo is, the active context and the full `preferences.md` |
+| SessionStart | `tools/session_start.py` | Pulls the repo, repairs every Claude config on the machine, injects where the repo is, the active context, the full `preferences.md` and, when they fit the budget, the profile, a navigation file, the contexts per kind and the playbooks |
 | UserPromptSubmit | `tools/auto_journal.py` | Writes the question (at most 400 characters) to the journal of the active context and pushes in the background |
 | Stop | `tools/auto_journal.py` | Writes the answer (at most 400 characters), also an answer that has no question before it, and pushes; warns when the transcript stops being written |
 | SubagentStop | `tools/auto_journal.py` | Writes one line per finished subagent: its task and its result |
@@ -72,6 +72,34 @@ python tools/note.py "Pipeline failed on a missing config column, fixed by X"
 Journal lines go to `<context>/journal/<year-month>.md`. `note.py` only writes; `auto_journal.py`
 takes the line along in its next commit and push. The agent updates the context README only when
 something structural changes (new stack facts, a solved incident, a new preference).
+
+## Remembering what should always apply
+
+When you say "from now on", "remember that" or correct how the agent works, the agent runs
+`python tools/note.py --remember "<one short sentence>"`, the same as the `remember` tool of the Alter Ego
+connector:
+
+```
+python tools/note.py --remember "I live in Utrecht"                     # profile (identity.md), the default
+python tools/note.py --remember "My partner's name is Sam" --where personal    # personal.md, else the profile
+python tools/note.py --remember "Never deploy on Fridays" --where rules # preferences.md, only when you ask for a rule
+python tools/note.py --remember "Invoices go out on the 1st" --where acme      # README.md of that context
+```
+
+- Facts about you go to the profile, ways of working to the rules. The rules only grow when you explicitly
+  ask for a working rule, never by the agent's own judgment.
+- `--where` also takes a context through `aliases.md` and one group deep (`career/cv`). The grouped layout
+  (`profile/identity.md`, `profile/preferences.md`) is found by itself.
+- The same sentence (case and spacing ignored) is never added twice; an empty text and a text over 20,000
+  bytes are refused; secrets are masked by `redact.py` first. Rules above 9,000 characters get a warning,
+  because a longer text arrives cut off at the start of a session. Move specific rules to `skills/`.
+- `auto_journal.py` commits and pushes the changed file with its next sync, like journal lines.
+- Never store passwords, tokens or other secrets.
+
+`python tools/note.py --open acme` is the local `open_context`: it prints the README (and the `RULES.md`
+of its kind, if there is one) with the recent journal lines, without the lines of the hooks, and makes it
+the context of the session. `--new-client`, `--new-project` and `--new-knowledge` accept a description
+after the slug and write the journal line "Context created.".
 
 ## Why this split
 
